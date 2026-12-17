@@ -93,12 +93,26 @@ def add_shapes(result, shapes):
 
 shapes = old_shapes()
 os.makedirs("site", exist_ok=True)
-resources = json.loads(get(API))["result"]["resources"]
-for day, word in DAYS.items():
-    found = [r for r in resources if word in r["name"].lower()]
+BASE = "http://e-usluge2.rijeka.hr/OpenData/ATvoznired-"
+FILES = {"radni": "tjedan", "subota": "subota", "nedjelja": "nedjelja"}
+
+def load(day):
+    for name in (f"{day}.json", f"{day}.csv"):  # files added by hand win
+        if os.path.exists(name):
+            with open(name, "rb") as f:
+                return rows("file://" + os.path.abspath(f.name))
+    try:
+        return rows(f"{BASE}{FILES[day]}.json")
+    except Exception as e:
+        print("Izravno preuzimanje nije uspjelo:", day, e)
+    resources = json.loads(get(API.replace("https:", "http:")))["result"]["resources"]
+    found = [r for r in resources if day in r["name"].lower()]
     found.sort(key=lambda r: r["format"].upper() != "JSON")
-    result = build(rows(found[0]["url"]))
-    assert result["trips"], f"Nema voznji za '{day}', provjeri {found[0]['url']}"
+    return rows(found[0]["url"])
+
+for day in DAYS:
+    result = build(load(day))
+    assert result["trips"], f"Nema voznji za '{day}', provjeri podatke"
     add_shapes(result, shapes)
     with open(f"site/{day}.json", "w", encoding="utf-8") as f:
         json.dump(result, f, ensure_ascii=False, separators=(",", ":"))
