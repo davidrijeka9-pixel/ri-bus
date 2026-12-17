@@ -1,0 +1,115 @@
+<!doctype html><html lang="hr"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="apple-mobile-web-app-capable" content="yes"><title>Ri bus</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<style>
+:root{--sea:#063b5c;--sign:#ffc400;--bg:#fff;--ink:#102330}
+@media(prefers-color-scheme:dark){:root{--bg:#0d1c27;--ink:#e8f0f5}}
+html,body{margin:0;height:100%;font:16px system-ui,sans-serif;background:var(--bg);color:var(--ink)}
+body{display:flex;flex-direction:column}
+header{display:flex;gap:8px;align-items:center;padding:10px;background:var(--sea);color:#fff}
+header b{flex:1;font-size:20px}
+select,button{font:inherit;padding:6px 10px;border:0;border-radius:6px;background:var(--sign);color:#102330}
+#map{flex:1;min-height:0}
+#panel{max-height:40%;overflow:auto;padding:10px}
+.bus{background:var(--sign);color:#102330;border:2px solid var(--sea);border-radius:5px;font:bold 12px/18px system-ui;text-align:center}
+.row{display:flex;gap:10px;padding:5px 0}
+</style></head><body>
+<header><b>Ri bus</b><select id="line" aria-label="Linija"></select><button id="favLine" aria-label="Spremi liniju">☆</button></header>
+<div id="map"></div><div id="panel" aria-live="polite">Učitavam vozni red…</div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script>
+const $=id=>document.getElementById(id);
+const esc=s=>String(s).replace(/[&<>"]/g,c=>`&#${c.charCodeAt(0)};`);
+let fav={l:[],s:[]};try{fav=JSON.parse(localStorage.fav)||fav}catch{}
+const save=()=>{try{localStorage.fav=JSON.stringify(fav)}catch{}};
+const map=L.map('map').setView([45.33,14.44],13);
+L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{attribution:'© OpenStreetMap, podaci: Grad Rijeka'}).addTo(map);
+const stopLayer=L.layerGroup().addTo(map),busLayer=L.layerGroup().addTo(map);
+const HOL=['2026-12-25','2026-12-26','2027-01-01','2027-01-06','2027-03-28','2027-03-29','2027-05-01','2027-05-27','2027-05-30','2027-06-22','2027-08-05','2027-08-15','2027-11-01','2027-11-18','2027-12-25','2027-12-26'];
+let D,Y,day,selected=null,S={};
+const routeLayer=L.layerGroup().addTo(map);
+const path=(data,a,b)=>S[a+'|'+b]||[data.stops[a].slice(1),data.stops[b].slice(1)];
+function along(pts,f){
+ const len=pts.slice(1).map((p,i)=>map.distance(pts[i],p));
+ let d=f*len.reduce((x,y)=>x+y,0);
+ for(let i=0;i<len.length;i++){
+  if(d<=len[i]){const k=d/(len[i]||1),a=pts[i],b=pts[i+1];return [a[0]+(b[0]-a[0])*k,a[1]+(b[1]-a[1])*k]}
+  d-=len[i];
+ }
+ return pts[pts.length-1];
+}
+function route(){
+ routeLayer.clearLayers();
+ if(!$('line').value)return;
+ const seen=new Set();
+ for(const [line,,seq] of D.trips)if(wanted(line))for(let i=1;i<seq.length;i++){
+  const a=seq[i-1][0],b=seq[i][0];if(seen.has(a+'|'+b))continue;seen.add(a+'|'+b);
+  L.polyline(path(D,a,b),{color:'#0a7bc2',weight:4,opacity:.6,interactive:false}).addTo(routeLayer);
+ }
+}
+function clock(back){
+ const p=new Date(new Date().toLocaleString('en-US',{timeZone:'Europe/Zagreb'}));
+ const min=p.getHours()*60+p.getMinutes()+p.getSeconds()/60;
+ p.setDate(p.getDate()-back);
+ const iso=p.toLocaleDateString('sv');
+ const type=HOL.includes(iso)||p.getDay()==0?'nedjelja':p.getDay()==6?'subota':'radni';
+ return {min:min+back*1440,type,iso};
+}
+const load=t=>fetch(t+'.json').then(r=>{if(!r.ok)throw 0;return r.json()});
+async function start(){
+ const c=clock(0);day=c.iso;
+ [D,Y]=await Promise.all([load(c.type),load(clock(1).type)]);
+ S=await fetch('shapes.json').then(r=>r.ok?r.json():{}).catch(()=>({}));
+ lines();route();stops();draw();panel();
+}
+const trips=()=>[[D,clock(0).min],[Y,clock(1).min]];
+const wanted=l=>{const v=$('line').value;return v==''||(v=='*'?fav.l.includes(l):v==l)};
+function lines(){
+ const v=$('line').value;
+ const all=[...new Set(D.trips.map(t=>t[0]))].sort((a,b)=>a.localeCompare(b,'hr',{numeric:true}));
+ $('line').innerHTML='<option value="">Sve linije</option><option value="*">★ Omiljene</option>'+all.map(l=>`<option value="${esc(l)}">${fav.l.includes(l)?'★ ':''}${esc(l)}</option>`).join('');
+ $('line').value=v;
+}
+function stops(){
+ stopLayer.clearLayers();
+ const ids=new Set(D.trips.filter(t=>wanted(t[0])).flatMap(t=>t[2].map(s=>s[0])));
+ fav.s.forEach(i=>ids.add(i));
+ ids.forEach(id=>{const s=D.stops[id];if(!s)return;
+  L.circleMarker([s[1],s[2]],{radius:fav.s.includes(id)?8:4,color:'#063b5c',fillColor:fav.s.includes(id)?'#ffc400':'#fff',fillOpacity:1,weight:2})
+  .on('click',()=>{selected=id;panel()}).bindTooltip(esc(s[0])).addTo(stopLayer)});
+}
+function draw(){
+ busLayer.clearLayers();
+ for(const [data,now] of trips())for(const [line,name,seq] of data.trips){
+  if(!wanted(line)||now<seq[0][1]||now>seq[seq.length-1][1])continue;
+  const i=seq.findIndex((s,k)=>k&&s[1]>=now);if(i<1)continue;
+  const a=seq[i-1],b=seq[i],p=data.stops[a[0]],q=data.stops[b[0]],f=(now-a[1])/((b[1]-a[1])||1);
+  L.marker(along(path(data,a[0],b[0]),Math.min(1,Math.max(0,f))),{icon:L.divIcon({className:'bus',html:esc(line),iconSize:[30,22]})})
+  .bindPopup(`<b>${esc(line)}</b> ${esc(name)}<br>Sljedeća: ${esc(q[0])}<br>Procjena po voznom redu`).addTo(busLayer);
+ }
+}
+function panel(){
+ if(!D)return;
+ if(!selected){$('panel').innerHTML='<p>Dodirni stanicu za dolaske. Položaji buseva su procjena, ne GPS.</p>'+fav.s.filter(i=>D.stops[i]).map(i=>`<button data-s="${esc(i)}">★ ${esc(D.stops[i][0])}</button> `).join('');return}
+ const next=[];
+ for(const [data,now] of trips())for(const [line,name,seq,est] of data.trips){
+  const s=seq.slice(0,-1).find(s=>s[0]==selected&&s[1]>=now);
+  if(s&&s[1]-now<90)next.push([s[1]-now,line,name,est]);
+ }
+ next.sort((a,b)=>a[0]-b[0]);
+ $('panel').innerHTML=`<button id="back">Natrag</button> <button id="favStop">${fav.s.includes(selected)?'★ Spremljena':'☆ Spremi stanicu'}</button><h3>${esc(D.stops[selected]?.[0]||'')}</h3>`+
+  (next.slice(0,8).map(n=>`<div class="row"><b>${esc(n[1])}</b><span style="flex:1">${esc(n[2])}</span><span>${n[3]?'≈ ':''}${Math.round(n[0])} min</span></div>`).join('')||'Nema polazaka u idućih 90 minuta.');
+}
+const toggle=(a,v)=>{a.includes(v)?a.splice(a.indexOf(v),1):a.push(v);save()};
+$('panel').onclick=e=>{const t=e.target;
+ if(t.dataset.s){selected=t.dataset.s;const s=D.stops[selected];map.setView([s[1],s[2]],16)}
+ else if(t.id=='back')selected=null;
+ else if(t.id=='favStop'){toggle(fav.s,selected);stops()}
+ else return;panel()};
+const star=()=>$('favLine').textContent=fav.l.includes($('line').value)?'★':'☆';
+$('line').onchange=()=>{route();stops();draw();star()};
+$('favLine').onclick=()=>{const v=$('line').value;if(!v||v=='*'){$('panel').textContent='Prvo odaberi jednu liniju pa je spremi.';return}toggle(fav.l,v);lines();star()};
+const fail=()=>$('panel').textContent='Vozni red se nije učitao. Provjeri je li objava na GitHubu uspjela pa osvježi stranicu.';
+start().then(()=>{setInterval(()=>clock(0).iso!=day?start().catch(fail):draw(),5000);setInterval(()=>selected&&panel(),30000)}).catch(fail);
+</script></body></html>
